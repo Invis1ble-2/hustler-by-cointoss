@@ -17,6 +17,16 @@ This repository contains source code and build tools. The **Releases** page has 
 
 Pipeline/shader caches, logs and saves stay outside the game folder.
 
+## Stutter fix (pipeline loading)
+
+The frame freezes while new shader pipelines were being built have been fixed by:
+
+- **Precompiling all known pipelines** into the user cache with `COMPILE-ALL.cmd` (about 110,000 pipelines). Hustler also prepares pipelines before play on first start, so gameplay does not wait on pipeline compilation.
+- **Keeping Windows Developer Mode off** so the normal DirectX shader cache (`D3DSCache`) fast path stays enabled.
+- **Keeping the finished/ready pipeline cache files** in `%LOCALAPPDATA%\Hustler\cache\pipelines\pc` instead of the source folder.
+
+Do not delete `%LOCALAPPDATA%\Hustler\cache` or `%LOCALAPPDATA%\D3DSCache`. After a GPU driver update, or if you rename/move `bin\hustler.exe`, the cache key changes: run `COMPILE-ALL.cmd` once again so the cache is rebuilt before play.
+
 ## Which download should I pick?
 
 Each release is a **complete package** — download the ZIP that matches your CPU, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
