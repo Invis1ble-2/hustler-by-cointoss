@@ -338,7 +338,7 @@ impl Ngx {
         if !succeeded(result) || handle.is_null() {
             return Err(format!("DLSS is not made for {render:?} to {output:?} ({})", said(result)));
         }
-        Ok(Feature { ngx: self.clone(), handle, map, render, output })
+        Ok(Feature { ngx: self.clone(), handle, map, render, output, preset })
     }
 }
 
@@ -378,6 +378,7 @@ pub(crate) struct Feature {
     map: Map,
     pub(crate) render: [u32; 2],
     pub(crate) output: [u32; 2],
+    pub(crate) preset: u32,
 }
 
 // SAFETY: every call goes to the core one at a time, whichever thread makes it.

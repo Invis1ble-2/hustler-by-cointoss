@@ -137,6 +137,26 @@ pub(super) fn start(program: &Path, reflex: u32) {
     }
 }
 
+/// Applies a changed Reflex mode without restarting.
+pub(super) fn set_reflex(mode: u32) {
+    let old = REFLEX_MODE.swap(mode, Relaxed);
+    if old == mode {
+        return;
+    }
+    let Some(functions) = FUNCTIONS.get() else { return };
+    let reflex = abi::ReflexOptions {
+        base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
+        mode,
+        frame_limit_us: 0,
+        use_markers_to_optimize: false,
+        virtual_key: 0,
+        id_thread: 0,
+    };
+    // SAFETY: filled options, and the library's function.
+    let code = unsafe { (functions.reflex_set_options)(&reflex) };
+    tracing::info!(mode, code, result = abi::result_name(code), "Skodar: Reflex switched");
+}
+
 fn load(program: &Path) -> Result<(), String> {
     use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     let folder = std::path::absolute(program.join("streamline")).map_err(|e| e.to_string())?;
@@ -239,18 +259,21 @@ pub(super) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
         Ok(f) => f,
         Err(why) => return failed(why),
     };
-    let reflex = abi::ReflexOptions {
-        base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
-        mode: REFLEX_MODE.load(Relaxed),
-        frame_limit_us: 0,
-        use_markers_to_optimize: false,
-        virtual_key: 0,
-        id_thread: 0,
-    };
-    // SAFETY: filled options.
-    let code = unsafe { (functions.reflex_set_options)(&reflex) };
-    if code != abi::RESULT_OK {
-        return failed(format!("Reflex does not start: {} ({code})", abi::result_name(code)));
+    let mode = REFLEX_MODE.load(Relaxed);
+    if mode != 0 {
+        let reflex = abi::ReflexOptions {
+            base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
+            mode,
+            frame_limit_us: 0,
+            use_markers_to_optimize: false,
+            virtual_key: 0,
+            id_thread: 0,
+        };
+        // SAFETY: filled options.
+        let code = unsafe { (functions.reflex_set_options)(&reflex) };
+        if code != abi::RESULT_OK {
+            return failed(format!("Reflex does not start: {} ({code})", abi::result_name(code)));
+        }
     }
     let proxy_device = {
         let mut raw = device.as_raw();

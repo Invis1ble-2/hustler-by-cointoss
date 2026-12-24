@@ -239,6 +239,15 @@ fn tell(o: &Opt) {
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
         Target::CrowdDensity => engine::crowds::set_people(value.map(|v| v as f32)),
+        Target::UpscalerScale => {
+            crate::dlss::set_scale(value.unwrap_or(2.0 / 3.0));
+            if crate::dlss::ready() {
+                engine::request_reset();
+            }
+        }
+        Target::DlssPreset => crate::dlss::set_preset(value.map_or(5, |v| (v.round() as u32).clamp(1, 15))),
+        Target::FrameGeneration => crate::streamline::set_frame_generation(value.map_or(0, |v| v.round().clamp(0.0, 3.0) as u32)),
+        Target::Reflex => crate::streamline::set_reflex(value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value != Some(0.0)),
         _ => {}

@@ -10,6 +10,19 @@ static UPSCALER: AtomicUsize = AtomicUsize::new(0);
 /// Where the engine has what the card can do for an upscaler.
 static CAPS: AtomicUsize = AtomicUsize::new(0);
 
+/// The engine's own byte that asks it to make its picture buffers again for new sizes.
+static RESET_REQUEST: AtomicUsize = AtomicUsize::new(0);
+
+/// Asks the engine to run its frame-size reset; nothing is done before the changes are in place.
+pub(super) fn request_reset() {
+    let at = RESET_REQUEST.load(Relaxed);
+    if at != 0 {
+        // SAFETY: the engine's byte at the place its hooks name.
+        unsafe { (at as *mut u8).write_volatile(1) };
+        tracing::info!("PC renderer: asked the engine for fresh picture sizes");
+    }
+}
+
 /// On the smaller console it chooses a program (7) of which there is only the console's. The engine's own (6) does it then, or DLSS ([`crate::dlss`]).
 extern "system" fn upscaler() -> u32 {
     // SAFETY: the function whose place this took.
@@ -64,7 +77,7 @@ extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scal
 
 /// How far each of three kinds of reflected light reaches, for each quality of it: four numbers a kind, of which the engine divides by the difference
 /// of the first two. For the finest quality, which neither console has, all of them are 1. It gets the middle one's.
-/// (Found by aqu1nex, Nerr and sov87 in larp-rt-ultra; GPL-3.0.)
+/// (Found by aqu1nex, Nerr and sov87: larp-rt-ultra; GPL-3.0.)
 mod reflections {
     pub(super) const TABLE: usize = 0x06B4_D760;
     const QUALITY: usize = 0x100;
@@ -121,6 +134,7 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
     let band = super::known(hooks.stream_band, "the textures' levels")?;
     let turn = super::known(hooks.turn_limit, "the camera's turn")?;
     CAPS.store(base + mode.caps, Relaxed);
+    RESET_REQUEST.store(base + mode.reset_request, Relaxed);
     if crate::dlss::ready() {
         // SAFETY: by contract.
         unsafe { super::before(base, &mode.render_size, render_size as *const () as usize, &RENDER_SIZE, "the size DLSS is drawn for")? };

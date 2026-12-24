@@ -26,6 +26,11 @@ mod weather;
 
 pub use small::leave_out_levels;
 
+/// Asks the engine to rebuild its picture buffers after a live size change.
+pub(crate) fn request_reset() {
+    small::request_reset();
+}
+
 /// Where the engine has its functions and data.
 pub fn places() -> Result<&'static Hooks, String> {
     larp_game::hooks::hooks(crate::title::BUILD).ok_or_else(|| "the engine: no table for this build of the game".into())

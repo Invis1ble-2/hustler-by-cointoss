@@ -12,7 +12,7 @@ This repository contains source code and build tools. The **Releases** page has 
 - **NVIDIA Reflex** Off / On / Boost.
 - **HDR** option (requires Windows HDR to be enabled for the display).
 - **Resolution** selector in F10 (requires a restart).
-- F10 Picture settings for all of the above. Settings that say they take effect at the next start need the game restarted.
+- F10 Picture settings for all of the above. **Upscaler mode, DLSS preset, Frame generation and NVIDIA Reflex switch live without restarting.** Upscaler on/off, Frame generator, HDR and Resolution take effect at the next start.
 - `COMPILE-ALL.cmd` helper to precompile known pipelines into the user cache.
 - `FIX-STUTTER.cmd` one-click stutter fix (see below).
 - `NO-LOW-ADDRESSES-FIX.cmd` one-click fix for the `no low addresses` / `16 MiB of low addresses are too few` startup error (see below).
@@ -82,7 +82,7 @@ If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
 ### F10 settings
 
-Open F10 in game → Picture page. Options include HDR, Upscaler, Upscaler mode, DLSS preset, Frame generation, Frame generator, NVIDIA Reflex, and Resolution. Resolution and the NVIDIA feature options take effect at the **next start**.
+Open F10 in game → Picture page. Options include HDR, Upscaler, Upscaler mode, DLSS preset, Frame generation, Frame generator, NVIDIA Reflex, and Resolution. Upscaler mode, DLSS preset, Frame generation and Reflex apply immediately; Upscaler, Frame generator, HDR and Resolution take effect at the **next start**.
 
 Settings are stored in `%LOCALAPPDATA%\Hustler\data\7952987A\settings.ini`.
 

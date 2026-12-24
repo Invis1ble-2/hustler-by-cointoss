@@ -48,10 +48,11 @@ impl Wish {
     /// What the player chose in the settings (or the environment over them).
     fn now() -> Wish {
         let between = crate::settings::wanted(Target::FrameGeneration).map_or(0, |v| v.round().clamp(0.0, 3.0) as u32);
-        let reflex = crate::settings::wanted(Target::Reflex).map_or(0, |v| v.round().clamp(0.0, 2.0) as u32);
+        let reflex = reflex_chosen();
         // (There is no frame generation without it.)
         let reflex = if between > 0 && reflex == 0 { 1 } else { reflex };
-        let skodar = between > 0 && crate::settings::wanted(Target::FrameGenerator).is_some_and(|v| (v - 5.0).abs() < 0.5);
+        // (The generator is chosen before start and stays for the whole run; frame generation itself switches live.)
+        let skodar = crate::settings::wanted(Target::FrameGenerator).is_some_and(|v| (v - 5.0).abs() < 0.5);
         Wish { reflex, between, skodar }
     }
 
@@ -96,6 +97,54 @@ struct Parts {
 static WISH: OnceLock<Wish> = OnceLock::new();
 static LIBRARY: OnceLock<Library> = OnceLock::new();
 static PARTS: OnceLock<Parts> = OnceLock::new();
+/// Pictures between the engine's now (0 off), and the Reflex choice now (0 off, 1 on, 2 boost).
+static BETWEEN: AtomicU32 = AtomicU32::new(0);
+static REFLEX_WANTED: AtomicU32 = AtomicU32::new(0);
+
+fn reflex_chosen() -> u32 {
+    crate::settings::wanted(Target::Reflex).map_or(0, |v| v.round().clamp(0.0, 2.0) as u32)
+}
+
+fn between_now() -> u32 {
+    BETWEEN.load(Relaxed)
+}
+
+/// Frame generation needs Reflex, so Reflex is at least on while it is.
+fn effective_reflex() -> u32 {
+    let wanted = REFLEX_WANTED.load(Relaxed);
+    if between_now() > 0 && wanted == 0 { 1 } else { wanted }
+}
+
+/// Applies a changed `frame_generation` choice without restarting.
+pub(crate) fn set_frame_generation(between: u32) {
+    BETWEEN.store(between.min(3), Relaxed);
+    apply_reflex();
+}
+
+/// Applies a changed `reflex` choice without restarting.
+pub(crate) fn set_reflex(wanted: u32) {
+    REFLEX_WANTED.store(wanted.min(2), Relaxed);
+    apply_reflex();
+}
+
+fn apply_reflex() {
+    let mode = effective_reflex();
+    if skodar_mode() {
+        skodar::set_reflex(mode);
+    } else if let Some(parts) = PARTS.get() {
+        let options = abi::ReflexOptions {
+            base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
+            mode,
+            frame_limit_us: 0,
+            use_markers_to_optimize: false,
+            virtual_key: 0,
+            id_thread: 0,
+        };
+        // SAFETY: the library's function, and options that live for the call.
+        let code = unsafe { (parts.reflex)(&options) };
+        tracing::info!(mode, code, result = abi::result_name(code), "Streamline: Reflex switched");
+    }
+}
 
 /// Whether Reflex is there in this run. It is from the start or never.
 pub(crate) fn there() -> bool {
@@ -111,18 +160,18 @@ fn skodar_mode() -> bool {
 }
 
 fn generates() -> bool {
-    there() && WISH.get().is_some_and(|w| w.between > 0)
+    there() && between_now() > 0
 }
 
-/// Loads the library if the player wants something of it. Before there is a device.
+/// Loads the library before there is a device. It is loaded even when Reflex and frame generation start off, so both can be
+/// switched on from the F10 menu later without a restart.
 pub(crate) fn start(program: &Path) {
     let wish = Wish::now();
-    if wish == Wish::default() {
-        return;
-    }
+    BETWEEN.store(wish.between, Relaxed);
+    REFLEX_WANTED.store(reflex_chosen(), Relaxed);
     if wish.skodar {
         let _ = WISH.set(wish);
-        skodar::start(program, wish.reflex);
+        skodar::start(program, effective_reflex());
     } else {
         begin(program, wish);
     }
@@ -231,7 +280,9 @@ pub(crate) fn device(device: &ID3D12Device) {
     if skodar_mode() {
         return;
     }
-    let (Some(library), Some(wish)) = (LIBRARY.get(), WISH.get()) else { return };
+    let Some(library) = LIBRARY.get() else { return };
+    let mode = effective_reflex();
+    let started_between = between_now();
     let done = (|| {
         // SAFETY: the library's functions, and a device that lives as long as the program.
         unsafe {
@@ -248,21 +299,23 @@ pub(crate) fn device(device: &ID3D12Device) {
                 sleep: std::mem::transmute::<*mut c_void, abi::SlReflexSleep>(find(abi::FEATURE_REFLEX, c"slReflexSleep")?),
                 mark: std::mem::transmute::<*mut c_void, abi::SlPclSetMarker>(find(abi::FEATURE_PCL, c"slPCLSetMarker")?),
             };
-            let options = abi::ReflexOptions {
-                base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
-                mode: wish.reflex,
-                frame_limit_us: 0,
-                use_markers_to_optimize: false,
-                virtual_key: 0,
-                id_thread: 0,
-            };
-            checked((parts.reflex)(&options), "Reflex does not start")?;
+            if mode != 0 {
+                let options = abi::ReflexOptions {
+                    base: abi::BaseStructure::new(abi::REFLEX_OPTIONS, 1),
+                    mode,
+                    frame_limit_us: 0,
+                    use_markers_to_optimize: false,
+                    virtual_key: 0,
+                    id_thread: 0,
+                };
+                checked((parts.reflex)(&options), "Reflex does not start")?;
+            }
             let _ = PARTS.set(parts);
         }
         Ok::<(), String>(())
     })();
     match done {
-        Ok(()) => tracing::info!("Streamline: Reflex is there{}; frame generation: {}", if wish.reflex == 2 { " with boost" } else { "" }, match wish.between {
+        Ok(()) => tracing::info!("Streamline: Reflex is there{}; frame generation: {}", if mode == 2 { " with boost" } else { "" }, match started_between {
             0 => "not wanted".to_owned(),
             n => format!("{}x", n + 1),
         }),
@@ -298,7 +351,8 @@ pub(crate) fn resizing() {
 
 /// What makes the window's buffers, so that pictures can be put between those shown. `None`: the usual does.
 fn factory(usual: &IDXGIFactory2) -> Option<IDXGIFactory2> {
-    let library = LIBRARY.get().filter(|_| generates())?;
+    // (The proxy is made even when frame generation starts off, so it can be switched on from F10 later.)
+    let library = LIBRARY.get()?;
     let mut raw = usual.clone().into_raw();
     // SAFETY: the library puts an object of its own there, which has the count of the one it was given.
     let code = unsafe { (library.upgrade)(&mut raw) };
@@ -466,6 +520,8 @@ fn tell(n: u64, list: &ID3D12GraphicsCommandList7, depth: &ID3D12Resource, motio
 #[derive(Default)]
 struct Now {
     on: bool,
+    /// Pictures between two the card was last switched to (0 while off).
+    between: u32,
     /// Frames in a row that were described.
     row: u32,
     /// The most the card makes between two; 0: nobody asked yet.
@@ -485,7 +541,7 @@ pub(crate) fn before_present(size: [u32; 2], format: DXGI_FORMAT, buffers: u32) 
     if skodar_mode() {
         let (n, described) = numbers::presents();
         mark(n, abi::RENDER_SUBMIT_END);
-        let count = WISH.get().map_or(0, |w| w.between);
+        let count = between_now();
         skodar::present(n, described, size, buffers, count);
         mark(n, abi::PRESENT_START);
         return n;
@@ -493,7 +549,9 @@ pub(crate) fn before_present(size: [u32; 2], format: DXGI_FORMAT, buffers: u32) 
     let Some(parts) = PARTS.get() else { return 0 };
     let (n, described) = numbers::presents();
     mark(n, abi::RENDER_SUBMIT_END);
-    if generates() {
+    let active = generates();
+    let was_on = NOW.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|now| now.on);
+    if active || was_on {
         let mut now = NOW.lock().unwrap_or_else(PoisonError::into_inner);
         now.get_or_insert_default().turn(parts, described, size, format, buffers);
     }
@@ -537,11 +595,11 @@ impl Now {
         const ENOUGH: u32 = 4;
         const TRIES: u32 = 3;
         self.row = if described { self.row + 1 } else { 0 };
-        let on = self.row >= ENOUGH && self.refused < TRIES;
-        if on == self.on {
+        let wanted = between_now();
+        let on = wanted > 0 && self.row >= ENOUGH && self.refused < TRIES;
+        if on == self.on && (!on || (self.most > 0 && wanted.min(self.most) == self.between)) {
             return;
         }
-        let wanted = WISH.get().map_or(0, |w| w.between);
         if on && self.most == 0 {
             let mut state = abi::DlssgState::default();
             // SAFETY: the library's function, with places that live for the call.
@@ -559,6 +617,7 @@ impl Now {
         // (The one is only a warning: it is close to the end of the card's memory.)
         if code == 0 || code == abi::RESULT_WARN_OUT_OF_VRAM {
             self.on = on;
+            self.between = if on { between } else { 0 };
             tracing::info!("Streamline: frame generation is {}", if on { format!("on, {}x", between + 1) } else { "off".into() });
         } else {
             self.refused += 1;

@@ -10,4 +10,4 @@ mod ffx;
 mod game;
 mod ngx;
 
-pub(crate) use game::{function, pick, ready, render_size, start};
+pub(crate) use game::{function, pick, ready, render_size, set_preset, set_scale, start};

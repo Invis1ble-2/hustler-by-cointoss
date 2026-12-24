@@ -3,7 +3,7 @@
 //! The wiring follows LMB 0.8.1 (`apps/larp` and `larp-gpu`, GPL-3.0-or-later; larp-more-better and those it credits).
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -47,14 +47,26 @@ fn scale(value: Option<&str>) -> Option<f64> {
     Some(choice.value as f64)
 }
 
+static SCALE: AtomicU64 = AtomicU64::new(0);
+static PRESET: AtomicU32 = AtomicU32::new(PRESET_E);
+
 fn scale_now() -> f64 {
-    static SCALE: OnceLock<f64> = OnceLock::new();
-    *SCALE.get_or_init(|| crate::settings::wanted(Target::UpscalerScale).unwrap_or(QUALITY))
+    let bits = SCALE.load(Relaxed);
+    if bits == 0 { QUALITY } else { f64::from_bits(bits) }
 }
 
 fn preset_now() -> u32 {
-    static PRESET: OnceLock<u32> = OnceLock::new();
-    *PRESET.get_or_init(|| crate::settings::wanted(Target::DlssPreset).map_or(PRESET_E, |v| (v.round() as u32).clamp(1, 15)))
+    PRESET.load(Relaxed)
+}
+
+/// Applies a changed `upscaler_mode` choice without restarting.
+pub(crate) fn set_scale(scale: f64) {
+    SCALE.store(scale.to_bits(), Relaxed);
+}
+
+/// Applies a changed `dlss_preset` choice without restarting.
+pub(crate) fn set_preset(preset: u32) {
+    PRESET.store(preset.clamp(1, 15), Relaxed);
 }
 
 fn preset_letter(preset: u32) -> char {
@@ -100,8 +112,17 @@ pub(crate) fn pick(picked: u32, caps: u8, ready: bool) -> u32 {
 
 /// How large the engine draws for an output of this size.
 pub(crate) fn render_size(output: [i32; 2]) -> [i32; 2] {
-    size(output, scale_now())
+    let scale = scale_now();
+    let drawn = size(output, scale);
+    let mut last = lock(&SHOWN_SIZE);
+    if *last != Some((output, drawn)) {
+        *last = Some((output, drawn));
+        tracing::info!("DLSS: output {output:?} is drawn at {drawn:?} (scale {scale:.3})");
+    }
+    drawn
 }
+
+static SHOWN_SIZE: Mutex<Option<([i32; 2], [i32; 2])>> = Mutex::new(None);
 
 fn size(output: [i32; 2], scale: f64) -> [i32; 2] {
     // (Without scaling it is every line, also of an output that is no whole number of squares.)
@@ -268,7 +289,8 @@ fn picture(r: &mut Recorder, context: &Context, of: &Dispatch) -> Result<(), Str
         let formats = [&colour, &depth, &motion, &to].map(|t| t.format);
         tracing::info!("DLSS: the first picture: {of:?}; formats of colour, depth, motion and output: {formats:?}, exposure {:?}", exposure.as_ref().map(|t| t.format));
     }
-    let fits = feature.as_ref().is_some_and(|f| f.render == of.render && f.output == output);
+    let preset = preset_now();
+    let fits = feature.as_ref().is_some_and(|f| f.render == of.render && f.output == output && f.preset == preset);
     if !fits {
         leave(feature.take());
     }
@@ -279,8 +301,8 @@ fn picture(r: &mut Recorder, context: &Context, of: &Dispatch) -> Result<(), Str
         r.aside(&textures, |list| {
             done = (|| {
                 if feature.is_none() {
-                    *feature = Some(ngx.feature(list, &context.of, of.render, output, preset_now())?);
-                    tracing::info!("DLSS: made for {:?} to {output:?}", of.render);
+                    *feature = Some(ngx.feature(list, &context.of, of.render, output, preset)?);
+                    tracing::info!("DLSS: made for {:?} to {output:?} (preset {})", of.render, preset_letter(preset));
                 }
                 let feature = feature.as_ref().ok_or("it is not made")?;
                 let picture = Picture {
