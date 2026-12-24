@@ -14,6 +14,8 @@ This repository contains source code and build tools. The **Releases** page has 
 - **Resolution** selector in F10 (requires a restart).
 - F10 Picture settings for all of the above. Settings that say they take effect at the next start need the game restarted.
 - `COMPILE-ALL.cmd` helper to precompile known pipelines into the user cache.
+- `FIX-STUTTER.cmd` one-click stutter fix (see below).
+- `NO-LOW-ADDRESSES-FIX.cmd` one-click fix for the `no low addresses` / `16 MiB of low addresses are too few` startup error (see below).
 
 Pipeline/shader caches, logs and saves stay outside the game folder.
 
@@ -25,7 +27,33 @@ The frame freezes while new shader pipelines were being built have been fixed by
 - **Keeping Windows Developer Mode off** so the normal DirectX shader cache (`D3DSCache`) fast path stays enabled.
 - **Keeping the finished/ready pipeline cache files** in `%LOCALAPPDATA%\Hustler\cache\pipelines\pc` instead of the source folder.
 
-Do not delete `%LOCALAPPDATA%\Hustler\cache` or `%LOCALAPPDATA%\D3DSCache`. After a GPU driver update, or if you rename/move `bin\hustler.exe`, the cache key changes: run `COMPILE-ALL.cmd` once again so the cache is rebuilt before play.
+### Automatic stutter fix: `FIX-STUTTER.cmd`
+
+Close the game and run **`FIX-STUTTER.cmd`** once (it asks for Administrator permission). It automatically:
+
+1. Turns Windows **Developer Mode OFF**.
+2. Moves the old `finished-*.bin` / `ready-*.bin` pipeline cache files into `%LOCALAPPDATA%\Hustler\cache\pipelines\moved-stutterfix-<date>` (so nothing is lost).
+3. Rebuilds all known graphics pipelines on every CPU thread (this can take several minutes; up to about 15 minutes the first time). Do not close the window while it runs.
+4. Checks the log to confirm the Windows shader cache is on.
+
+When it finishes, start the game with `START.cmd`. Run `FIX-STUTTER.cmd` again after a GPU driver update, or if the game starts stuttering.
+
+Do not delete `%LOCALAPPDATA%\Hustler\cache` or `%LOCALAPPDATA%\D3DSCache`. After a GPU driver update, or if you rename/move `bin\hustler.exe`, the cache key changes: run `FIX-STUTTER.cmd` (or `COMPILE-ALL.cmd`) once again so the cache is rebuilt before play.
+
+## "No low addresses" startup error
+
+If the game closes at startup with **`the game cannot start: no low addresses are to be had`** or **`16 MiB of low addresses are too few`**, Windows Bottom-up ASLR was turned off for `hustler.exe` (for example by an old `Set-ProcessMitigation -Disable ... BottomUp` command). Windows then packs `render.pack` and the NVIDIA driver allocations into the low 2 GiB that Hustler needs.
+
+Close the game and run **`NO-LOW-ADDRESSES-FIX.cmd`** once (it asks for Administrator permission). It turns **BottomUp** and **HighEntropy** ASLR back ON for `hustler.exe` and checks the result. Then run `START.cmd`. If the error still appears, restart Windows and run the fix once more.
+
+Manual command (Administrator PowerShell):
+
+```powershell
+Set-ProcessMitigation -Name hustler.exe -Enable BottomUp,HighEntropy
+Get-ProcessMitigation -Name hustler.exe | Select-Object -ExpandProperty Aslr
+```
+
+`BottomUp` and `HighEntropy` must both show `ON`.
 
 ## Which download should I pick?
 
@@ -41,13 +69,14 @@ Each release is a **complete package** — download the ZIP that matches your CP
 
 The Zen 5 / Zen 4 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical.
 
-Each ZIP contains everything needed to run **plus the full source tree**: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `SETUP.cmd`, `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `README.md`, `LICENSE`, `Cargo.toml`, `Cargo.lock`, `apps/`, `crates/`, `docs/`, `third-party/`, `tools/` and build config files.
+Each ZIP contains everything needed to run **plus the full source tree**: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `SETUP.cmd`, `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `FIX-STUTTER.cmd`, `NO-LOW-ADDRESSES-FIX.cmd`, `README.md`, `LICENSE`, `Cargo.toml`, `Cargo.lock`, `apps/`, `crates/`, `docs/`, `third-party/`, `tools/` and build config files.
 
 ## Setup
 
 1. Download and extract the ZIP for your CPU.
 2. Run `SETUP.cmd` and enter the folder containing your own `game_scarlett_master.exe` (the Xbox Series build 1.0.2.1 game dump). Setup writes `game-dir.txt`, builds `bin\hustler.exe` from your game copy, then starts the game.
-3. On first start Hustler prepares shader pipelines (the console window says so) — this can take several minutes. For a faster start you can run `COMPILE-ALL.cmd` once first to precompile all known pipelines into your user cache.
+3. On first start Hustler prepares shader pipelines (the console window says so) — this can take several minutes. For a faster start run `FIX-STUTTER.cmd` once first: it turns Developer Mode off, clears the old cache state and precompiles all known pipelines into your user cache.
+4. If the game shows `no low addresses are to be had` or `16 MiB of low addresses are too few`, run `NO-LOW-ADDRESSES-FIX.cmd` once and start again.
 
 If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
@@ -95,6 +124,8 @@ cargo build --release --locked -p hustler-game
 | `MAKE.cmd` | Builds `bin\hustler.exe` from your own game copy |
 | `START.cmd` | Starts the game |
 | `COMPILE-ALL.cmd` | Precompiles all known shader pipelines |
+| `FIX-STUTTER.cmd` | One-click stutter fix: Developer Mode off, old cache moved aside, all pipelines rebuilt |
+| `NO-LOW-ADDRESSES-FIX.cmd` | One-click fix for the `no low addresses` / `16 MiB of low addresses are too few` startup error |
 
 ## Credits and licence
 
