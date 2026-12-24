@@ -22,11 +22,6 @@ echo ============================================================
 echo  Hustler by CoinToss - "No low addresses" error fix
 echo ============================================================
 echo.
-if not exist "%HERE%bin\hustler.exe" (
-  echo bin\hustler.exe is missing. Run SETUP.cmd first, or extract the full package from Releases.
-  pause
-  exit /b 1
-)
 tasklist /FI "IMAGENAME eq hustler.exe" /NH 2>nul | findstr /I /C:"hustler.exe" >nul
 if not errorlevel 1 (
   echo Hustler is running. Close the game first, then run this file again.

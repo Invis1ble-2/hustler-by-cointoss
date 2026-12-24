@@ -44,7 +44,7 @@ Do not delete `%LOCALAPPDATA%\Hustler\cache` or `%LOCALAPPDATA%\D3DSCache`. Afte
 
 If the game closes at startup with **`the game cannot start: no low addresses are to be had`** or **`16 MiB of low addresses are too few`**, Windows Bottom-up ASLR was turned off for `hustler.exe` (for example by an old `Set-ProcessMitigation -Disable ... BottomUp` command). Windows then packs `render.pack` and the NVIDIA driver allocations into the low 2 GiB that Hustler needs.
 
-Close the game and run **`NO-LOW-ADDRESSES-FIX.cmd`** once (it asks for Administrator permission). It turns **BottomUp** and **HighEntropy** ASLR back ON for `hustler.exe` and checks the result. Then run `START.cmd`. If the error still appears, restart Windows and run the fix once more.
+Close the game and run **`NO-LOW-ADDRESSES-FIX.cmd`** once (it asks for Administrator permission). It turns **BottomUp** and **HighEntropy** ASLR back ON for `hustler.exe` and checks the result. It can be run from the package folder or downloaded standalone and run from anywhere. Then run `START.cmd`. If the error still appears, restart Windows and run the fix once more.
 
 Manual command (Administrator PowerShell):
 
