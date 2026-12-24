@@ -103,6 +103,8 @@ pub struct TableView {
 pub struct Run {
     pub param: u32,
     pub count: u32,
+    /// Bitmask of the title root parameter slots (`v.slot`) referenced by `views` (`u64::MAX` if any slot >= 64).
+    pub slots: u64,
     pub views: Vec<(u32, TableView)>,
 }
 

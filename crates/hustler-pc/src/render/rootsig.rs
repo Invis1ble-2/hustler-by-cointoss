@@ -244,7 +244,8 @@ impl Params {
     fn run(&mut self, stage: Stage, kind: D3D12_DESCRIPTOR_RANGE_TYPE, views: &[(u8, TableView)]) -> Run {
         let first = u32::from(views[0].0);
         let count = u32::from(views[views.len() - 1].0) - first + 1;
-        Run { param: self.table(stage, kind, first, count), count, views: views.iter().map(|&(register, view)| (u32::from(register) - first, view)).collect() }
+        let slots = views.iter().fold(0u64, |mask, &(_, v)| if v.slot < 64 { mask | (1u64 << v.slot) } else { u64::MAX });
+        Run { param: self.table(stage, kind, first, count), count, slots, views: views.iter().map(|&(register, view)| (u32::from(register) - first, view)).collect() }
     }
 
     /// The shared table. Its descriptors stay as they are; with that alone a driver may take the view of a buffer for a plain address, and a
@@ -420,6 +421,7 @@ pub(crate) mod tests {
                     let first = u32::from(here[0].0);
                     assert_eq!(run.views, here.iter().map(|v| (u32::from(v.0) - first, v.1)).collect::<Vec<_>>());
                     assert_eq!(run.views.last().unwrap().0 + 1, run.count);
+                    assert_eq!(run.slots, here.iter().fold(0u64, |m, v| if v.1.slot < 64 { m | (1u64 << v.1.slot) } else { u64::MAX }));
                     is(run.param, seen, kind, first, 2, run.count);
                     left = rest;
                 }

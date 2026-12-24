@@ -92,7 +92,7 @@ impl Inbox {
         self.1.store(true, Release);
     }
     fn take(&self) -> Vec<Said> {
-        if self.1.swap(false, Acquire) { std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() }
+        if self.1.load(Acquire) && self.1.swap(false, Acquire) { std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner())) } else { Vec::new() }
     }
 }
 
@@ -541,11 +541,13 @@ enum Kind {
 #[derive(Default, PartialEq, Clone, Copy)]
 struct Fixed {
     viewport: Option<[u32; 6]>,
+    scissor_raw: Option<[i32; 4]>,
     scissor: Option<[i32; 4]>,
     blend: Option<[u32; 4]>,
     stencil: Option<u32>,
     bounds: Option<[u32; 2]>,
     topology: Option<i32>,
+    index_raw: Option<(u64, u32, u32)>,
     index: Option<(u64, u32, bool)>,
 }
 
@@ -572,6 +574,8 @@ pub(crate) struct Recorder {
     tables: [[Table; 4]; 2],
     stamps: u64,
     fixed: Fixed,
+    vertex_keys: [(u64, u32, u32, u64); 16],
+    vertex_key_count: u8,
     vertices: Vec<D3D12_VERTEX_BUFFER_VIEW>,
     state: usize,
     targets: Targets,
@@ -644,6 +648,8 @@ impl Recorder {
             tables: Default::default(),
             stamps: 0,
             fixed: Fixed::default(),
+            vertex_keys: [(0, 0, 0, 0); 16],
+            vertex_key_count: u8::MAX,
             vertices: Vec::new(),
             state: 0,
             targets_of: None,
@@ -719,9 +725,14 @@ impl Recorder {
         unsafe { (self.r.engine.address_of)(buffer) + transfer::within(buffer) + u64::from(offset) }
     }
 
-    /// The list, as long as one is open.
-    fn list(&self) -> ID3D12GraphicsCommandList7 {
-        self.open.as_ref().expect("a list is open").list.clone()
+    /// The list, as long as one is open, without touching its COM reference count.
+    #[inline(always)]
+    fn list(&self) -> std::mem::ManuallyDrop<ID3D12GraphicsCommandList7> {
+        let raw = self.open.as_ref().expect("a list is open").list.as_raw();
+        // SAFETY: `self.open` owns the live COM reference for the entire duration of every caller
+        // (`self.end()` is never invoked while the returned handle is used); `ManuallyDrop` borrows
+        // the pointer on the stack without `AddRef`/`Release` and without aliasing `self.open`.
+        unsafe { std::mem::ManuallyDrop::new(ID3D12GraphicsCommandList7::from_raw(raw)) }
     }
 
     /// Opens a list of ours: the next thing the engine's list has its queue do ([`super::submit::Order`]). `false`: there is none to be had.
@@ -770,6 +781,7 @@ impl Recorder {
         self.calls = 0;
         self.sets = Default::default();
         self.fixed = Fixed::default();
+        self.vertex_key_count = u8::MAX;
         self.vertices.clear();
         self.state = 0;
         self.targets_of = None;
@@ -846,9 +858,11 @@ impl Recorder {
         }
         textures.iter().for_each(|t| self.tracker.visit(t, Range::whole(t)));
         self.mark(clock::ASIDE, || "lists of our own".into());
-        let list = self.list();
-        self.tracker.emit(&list);
-        f(&list);
+        {
+            let list = self.list();
+            self.tracker.emit(&list);
+            f(&list);
+        }
         textures.iter().for_each(|t| self.tracker.after_visit(t, Range::whole(t)));
         self.tracker.memory();
         self.worked = true;
@@ -918,15 +932,36 @@ impl Recorder {
     /// See [`Self::begin`].
     pub(crate) unsafe fn barriers(&mut self) {
         // (What was written down came before any barrier that waits now.)
-        let mut said = self.inbox.take();
-        // SAFETY: the caller's.
-        said.extend(unsafe { waiting(self.block) });
-        for s in said {
-            match s {
-                Said::First { object, range, written } => self.first_use(object, range, written),
-                Said::Texture { layouts, object, sub } => self.texture_barrier(layouts, object, sub),
-                Said::Memory => self.tracker.memory(),
+        if self.inbox.1.load(Acquire) {
+            for s in self.inbox.take() {
+                match s {
+                    Said::First { object, range, written } => self.first_use(object, range, written),
+                    Said::Texture { layouts, object, sub } => self.texture_barrier(layouts, object, sub),
+                    Said::Memory => self.tracker.memory(),
+                }
             }
+        }
+        // SAFETY: the caller's; groups and records as the engine wrote them ([`block`]).
+        unsafe {
+            let b = self.block;
+            let groups = get::<u32>(b + block::GROUP_COUNT);
+            if groups == 0 {
+                return;
+            }
+            for g in 0..groups as usize {
+                let group = b + block::GROUPS + 16 * g;
+                let (kind, count, records) = (get::<u32>(group), get::<u32>(group + 4), get::<usize>(group + 8));
+                if kind != 1 {
+                    self.tracker.memory();
+                    continue;
+                }
+                for i in 0..count as usize {
+                    let record = records + 64 * i;
+                    self.texture_barrier(get(record + 16), get(record + 24), get(record + 32));
+                }
+            }
+            ((b + block::GROUP_COUNT) as *mut [u64; 2]).write([0; 2]);
+            ((b + block::GROUP_ROOM) as *mut u64).write(0);
         }
     }
 
@@ -1406,17 +1441,22 @@ impl Recorder {
         // SAFETY: the caller's; plain settings on a list of ours, with values on our stack.
         unsafe {
             let viewport: [u32; 6] = ctx!(self, at::VIEWPORT);
-            if self.fixed.viewport != Some(viewport) {
+            let viewport_changed = self.fixed.viewport != Some(viewport);
+            if viewport_changed {
                 self.fixed.viewport = Some(viewport);
                 let [x, y, w, h, from, to] = viewport.map(f32::from_bits);
                 list.RSSetViewports(&[D3D12_VIEWPORT { TopLeftX: x, TopLeftY: y, Width: w, Height: h, MinDepth: from, MaxDepth: to }]);
             }
-            let [x, y, w, h, ..] = viewport.map(f32::from_bits);
-            let scissor = engine::scissor(ctx!(self, at::SCISSOR), [x, y, w, h]);
-            if self.fixed.scissor != Some(scissor) {
-                self.fixed.scissor = Some(scissor);
-                let [left, top, right, bottom] = scissor;
-                list.RSSetScissorRects(&[RECT { left, top, right, bottom }]);
+            let scissor_raw: [i32; 4] = ctx!(self, at::SCISSOR);
+            if viewport_changed || self.fixed.scissor_raw != Some(scissor_raw) {
+                self.fixed.scissor_raw = Some(scissor_raw);
+                let [x, y, w, h, ..] = viewport.map(f32::from_bits);
+                let scissor = engine::scissor(scissor_raw, [x, y, w, h]);
+                if self.fixed.scissor != Some(scissor) {
+                    self.fixed.scissor = Some(scissor);
+                    let [left, top, right, bottom] = scissor;
+                    list.RSSetScissorRects(&[RECT { left, top, right, bottom }]);
+                }
             }
             let blend: [u32; 4] = ctx!(self, at::BLEND_FACTOR);
             if self.fixed.blend != Some(blend) {
@@ -1464,10 +1504,19 @@ impl Recorder {
     unsafe fn index_buffer(&mut self, list: &ID3D12GraphicsCommandList7, object: usize) {
         // SAFETY: the caller's: an index buffer object of the engine's, or none.
         unsafe {
+            let raw = if object == 0 {
+                (0u64, 0u32, 0u32)
+            } else {
+                (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff)
+            };
+            if self.fixed.index_raw == Some(raw) {
+                return;
+            }
+            self.fixed.index_raw = Some(raw);
             let set = if object == 0 {
                 (0, 0, false)
             } else {
-                let (address, count, stride) = (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff);
+                let (address, count, stride) = raw;
                 let address = self.r.space.title_address(address);
                 self.reach("indices", address, u64::from(count) * u64::from(stride));
                 (self.r.space.va(address), count * stride, stride == 4)
@@ -1486,8 +1535,10 @@ impl Recorder {
 
     unsafe fn vertex_buffers(&mut self, list: &ID3D12GraphicsCommandList7) {
         let count = ctx!(self, at::VERTEX_COUNT, u32).min(16) as usize;
-        let mut views = [D3D12_VERTEX_BUFFER_VIEW::default(); 16];
-        let mut n = 0;
+        let valid = self.vertex_key_count != u8::MAX;
+        let prev_n = if valid { self.vertex_key_count as usize } else { 0 };
+        let mut same = valid;
+        let mut n = 0usize;
         for i in 0..count {
             let object: usize = ctx!(self, at::VERTEX + 8 * i);
             // (Places with nothing in them are left out and the rest moves up, as the engine does it.)
@@ -1495,27 +1546,40 @@ impl Recorder {
                 continue;
             }
             let place: u64 = ctx!(self, at::VERTEX_PLACE + 8 * i);
-            let (offset, step) = (place >> 32, place as u32);
             // SAFETY: the caller's: a vertex buffer object of the engine's.
-            let (address, elements, stride) =
-                unsafe { (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff) };
+            let key = unsafe { (get::<u64>(object + 0x38), get::<u32>(object + 8), u32::from(get::<u16>(object + 0xc)) & 0xfff, place) };
+            if n >= prev_n || self.vertex_keys[n] != key {
+                same = false;
+                self.vertex_keys[n] = key;
+            }
+            n += 1;
+        }
+        if same && n == prev_n {
+            return;
+        }
+        self.vertex_key_count = n as u8;
+        let mut views = [std::mem::MaybeUninit::<D3D12_VERTEX_BUFFER_VIEW>::uninit(); 16];
+        for slot in 0..n {
+            let (address, elements, stride, place) = self.vertex_keys[slot];
+            let (offset, step) = (place >> 32, place as u32);
             let bytes = u64::from(stride) * u64::from(elements);
             let address = self.r.space.title_address(address) + offset;
             self.reach("vertices", address, bytes.saturating_sub(offset).max(1));
-            views[n] = D3D12_VERTEX_BUFFER_VIEW {
+            views[slot].write(D3D12_VERTEX_BUFFER_VIEW {
                 BufferLocation: self.r.space.va(address),
                 SizeInBytes: bytes.saturating_sub(offset) as u32,
                 StrideInBytes: step,
-            };
-            n += 1;
+            });
         }
-        if self.vertices != views[..n] {
+        // SAFETY: `views[..n]` was just initialized above.
+        let views = unsafe { std::slice::from_raw_parts(views.as_ptr().cast::<D3D12_VERTEX_BUFFER_VIEW>(), n) };
+        if self.vertices != views {
             self.vertices.clear();
-            self.vertices.extend_from_slice(&views[..n]);
+            self.vertices.extend_from_slice(views);
             // (What lies in places behind them is not read.)
             if n != 0 {
                 // SAFETY: views on our stack.
-                unsafe { list.IASetVertexBuffers(0, Some(&views[..n])) };
+                unsafe { list.IASetVertexBuffers(0, Some(views)) };
             }
         }
     }
@@ -1585,7 +1649,14 @@ impl Recorder {
     /// Brings table `i` of a pipe up to date: a ready one of the engine's, or the entries of what is bound to the engine's slots now.
     unsafe fn table(&mut self, pipe: Pipe, n: usize, i: usize, roots: &Roots) {
         let Some(layout) = roots.layout(i) else {
-            self.tables[n][i] = Table { dirty: true, run: NONE, ..Default::default() };
+            let t = &mut self.tables[n][i];
+            t.dirty = true;
+            t.layout = 0;
+            t.ready = 0;
+            t.run = NONE;
+            t.stamp = 0;
+            t.cells.clear();
+            t.words.clear();
             return;
         };
         let ready: u64 = ctx!(self, pipe.values().0 + 8 * i);
@@ -1854,13 +1925,25 @@ impl Recorder {
                 self.tables[n][i].cells.len() as u32
             };
             // (Looked up first: a view made on the way takes room of the ring, not of the words.)
-            let mut words = Vec::with_capacity(count as usize);
+            const STACK: usize = 64;
+            let len = count as usize;
+            let mut stack = [std::mem::MaybeUninit::<u32>::uninit(); STACK];
+            let mut heap = if len > STACK { Vec::with_capacity(len) } else { Vec::new() };
+            let (mut h_idx, mut n_idx) = (0usize, 0usize);
             for e in 0..count {
                 let c = self.cell(n, i, e);
-                let word = if halves.binary_search(&(title_slot, e)).is_ok() {
+                while h_idx < halves.len() && halves[h_idx].1 < e {
+                    h_idx += 1;
+                }
+                let is_half = h_idx < halves.len() && halves[h_idx].1 == e;
+                while n_idx < numbers.len() && numbers[n_idx].1 < e {
+                    n_idx += 1;
+                }
+                let is_num = n_idx < numbers.len() && numbers[n_idx].1 == e;
+                let word = if is_half {
                     let twin = self.ring_slots(1);
                     if c.record != 0 && r.views.twin(twin, c.record) { r.views.slot_word(twin, packed) } else { r.views.slot_word(self.slot_of(n, i, e), packed) }
-                } else if numbers.binary_search(&(title_slot, e)).is_ok() {
+                } else if is_num {
                     let copy = if c.va % 256 != 0 { self.beside(n, i, e) } else { None };
                     if let Some((va, size)) = copy {
                         let slot = self.ring_slots(1);
@@ -1875,10 +1958,18 @@ impl Recorder {
                     let slot = self.slot_of(n, i, e);
                     r.views.word(slot, packed)
                 };
-                words.push(word);
+                if len <= STACK {
+                    stack[e as usize].write(word);
+                } else {
+                    heap.push(word);
+                }
             }
             let (at, to) = self.room(u64::from(count.max(1)) * 4, 16);
-            std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+            if len <= STACK {
+                std::ptr::copy_nonoverlapping(stack.as_ptr().cast::<u32>(), to, len);
+            } else {
+                std::ptr::copy_nonoverlapping(heap.as_ptr(), to, len);
+            }
             self.tally.table_words += u64::from(count);
             self.tables[n][i].words.push((packed, whose, at));
             at
@@ -1962,7 +2053,11 @@ impl Recorder {
                 self.set(list, n, s.param, Kind::Views, r.views.sampler_card(s.first).ptr);
             }
             let Some(w) = &stage.words else { return };
-            let mut words = [0u32; 64];
+            let count = (w.count as usize).min(64);
+            let mut words = [std::mem::MaybeUninit::<u32>::uninit(); 64];
+            for slot in &mut words[..count] {
+                slot.write(0);
+            }
             for &(i, from) in &w.from {
                 let word = match from {
                     Source::Constant { dword, .. } => ctx!(self, constants + 4 * dword as usize),
@@ -1985,11 +2080,11 @@ impl Recorder {
                         0
                     }
                 };
-                if let Some(to) = words.get_mut(i as usize) {
-                    *to = word;
+                if let Some(to) = words[..count].get_mut(i as usize) {
+                    to.write(word);
                 }
             }
-            let words = &words[..(w.count as usize).min(64)];
+            let words = std::slice::from_raw_parts(words.as_ptr().cast::<u32>(), count);
             match w.at {
                 WordsAt::Constants { param } => {
                     if self.sets[n].has(param, words) {
@@ -2029,7 +2124,14 @@ impl Recorder {
                     None => (NULL, 0),
                 };
             }
-            let stamps = [0, 1, 2, 3].map(|i| self.tables[n][i].stamp);
+            let stamps = [0, 1, 2, 3].map(|i| {
+                let (layout, slot) = roots.tables[i];
+                if layout != 0 && (slot >= 64 || (run.slots & (1u64 << slot)) != 0) {
+                    self.tables[n][i].stamp
+                } else {
+                    0
+                }
+            });
             let key = (std::ptr::from_ref(run) as usize, stamps);
             if let Some(&known) = self.runs.get(&key) {
                 self.tally.runs_kept += 1;
@@ -2037,12 +2139,16 @@ impl Recorder {
             }
             /// Nearly all runs are shorter: those take no memory of the heap's.
             const SHORT: usize = 64;
-            let (mut few, mut many);
+            let mut few = [std::mem::MaybeUninit::<u32>::uninit(); SHORT];
+            let mut many = Vec::new();
             let from: &mut [u32] = if run.count as usize <= SHORT {
-                few = [NULL; SHORT];
-                &mut few[..run.count as usize]
+                let len = run.count as usize;
+                for slot in &mut few[..len] {
+                    slot.write(NULL);
+                }
+                std::slice::from_raw_parts_mut(few.as_mut_ptr().cast::<u32>(), len)
             } else {
-                many = vec![NULL; run.count as usize];
+                many.resize(run.count as usize, NULL);
                 &mut many
             };
             let mut shifts = 0;
