@@ -1,0 +1,33 @@
+/target/
+/dist/
+*.log
+*.part
+*.zip
+*.pdb
+*.dmp
+*.mdmp
+*.rpf
+*.xvd
+*.xs
+
+# Local runtime downloads and game-derived data.
+/D3D12/
+/dlss/
+/fsr/
+/streamline/
+/sdl3-license.txt
+/.cache/
+/cache/
+/data/
+/dumps/
+/game/
+/logs/
+/saves/
+/storage/
+/replay-output/
+/game-dir.txt
+
+# Made or put here by the player
+/bin/*
+!/bin/hustler_builder.exe
+!/bin/hustler_game.dll
