@@ -2,7 +2,7 @@
 
 A modified build of **Hustler d137** (made by **CoinTosser**), repackaged and extended by **CoinToss**.
 
-This repository contains source code and build tools only. It does **not** contain the game, its executables, `render.pack` / `render.pipelines`, or NVIDIA / third-party DLLs. You need your own copy of the Xbox Series build 1.0.2.1 game.
+This repository contains source code and build tools. The **Releases** page has a complete, ready-to-run package for each CPU type (Zen 5, Zen 4 and AVX2), with every runtime file needed to play. You still need your own copy of the Xbox Series build 1.0.2.1 game files.
 
 ## What is added in this build
 
@@ -15,32 +15,29 @@ This repository contains source code and build tools only. It does **not** conta
 - F10 Picture settings for all of the above. Settings that say they take effect at the next start need the game restarted.
 - `COMPILE-ALL.cmd` helper to precompile known pipelines into the user cache.
 
-Pipeline/shader caches, logs, saves and game-derived data stay outside this source tree.
+Pipeline/shader caches, logs and saves stay outside the game folder.
 
 ## Which download should I pick?
 
-Download the file that matches your CPU from the **Releases** page, rename it to `hustler_game.dll`, and place it in `bin\` (replacing the existing `hustler_game.dll`).
+Each release is a **complete package** — download the ZIP that matches your CPU, extract it to a folder, run `MAKE.cmd` once to point it at your game folder, then run `START.cmd`. No separate DLL download or renaming is needed.
 
-| Release file | CPU | Notes |
+| Release package | CPU | Notes |
 | --- | --- | --- |
-| `hustler_game-zen5.dll` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | Compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
-| `hustler_game-zen4.dll` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | Compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
-| `hustler_game-avx2.dll` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–3 (Ryzen 1000–5000), or any CPU with AVX2 | Compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
+| `hustler-by-cointoss-zen5.zip` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | `hustler_game.dll` compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
+| `hustler-by-cointoss-zen4.zip` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | `hustler_game.dll` compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
+| `hustler-by-cointoss-avx2.zip` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–3 (Ryzen 1000–5000), or any CPU with AVX2 | `hustler_game.dll` compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
 
-**Do not download Zen 5 or Zen 4 builds for older CPUs** — they use instructions older CPUs do not have and will crash. CPUs without AVX2 are not supported by these builds.
+**Do not use the Zen 5 or Zen 4 package on an older CPU** — its `hustler_game.dll` uses instructions older CPUs do not have and will crash. CPUs without AVX2 are not supported by these builds.
 
-The Zen 5 / Zen 4 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical. The DLL in `bin\` in this repository is the AVX2 build, which works on all supported CPUs.
+The Zen 5 / Zen 4 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical.
+
+Each ZIP contains everything needed to run: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `README.md` and `LICENSE`.
 
 ## Setup
 
-1. Put your own game files where Hustler expects them (see `game-dir.txt` after running `MAKE.cmd`).
-2. `bin\hustler_builder.exe` builds the game program `bin\hustler.exe` from your own game's `game_scarlett_master.exe`:
-   - Run `MAKE.cmd` and enter the folder that contains `game_scarlett_master.exe`.
-3. You need:
-   - `bin\render.pack` and `bin\render.pipelines` (translated shader data; not included — see the Hustler notes).
-   - NVIDIA Streamline / DLSS DLLs in `bin\streamline\` and `bin\dlss\` (not included).
-   - Optional: MFG Unlocker as `bin\winmm.dll` for frame generation on RTX 30 cards.
-4. Run `START.cmd`. On first start Hustler prepares shader pipelines; you can also run `COMPILE-ALL.cmd` first to precompile them into the cache.
+1. Download and extract the ZIP for your CPU.
+2. Run `MAKE.cmd` and enter the folder containing your own `game_scarlett_master.exe` (the Xbox Series build 1.0.2.1 game dump). This writes `game-dir.txt` and rebuilds `bin\hustler.exe` from your game copy if needed.
+3. Run `START.cmd`. On first start Hustler prepares shader pipelines; you can also run `COMPILE-ALL.cmd` first to precompile them into the cache.
 
 ### F10 settings
 
@@ -81,7 +78,7 @@ cargo build --release --locked -p hustler-game
 | `crates/hustler-*` | PC renderer, input, sound and settings code |
 | `crates/larp-*` | Lower-level libraries used by Hustler |
 | `docs/` | Technical notes (`PC_RENDER.md`, `PC_SYSTEM.md`) |
-| `bin/` | `hustler_builder.exe` and the default AVX2 `hustler_game.dll` |
+| `bin/` | `hustler_builder.exe` and the default AVX2 `hustler_game.dll` (full runtime files are in the release ZIPs) |
 | `MAKE.cmd` | Builds `bin\hustler.exe` from your own game copy |
 | `START.cmd` | Starts the game |
 | `COMPILE-ALL.cmd` | Precompiles all known shader pipelines |
