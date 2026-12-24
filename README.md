@@ -2,7 +2,7 @@
 
 A modified build of **Hustler d137** (made by **CoinTosser**), repackaged and extended by **CoinToss**.
 
-This repository contains source code and build tools. The **Releases** page has a complete, ready-to-run package for each CPU type (Zen 5, Zen 4 and AVX2), with every runtime file needed to play. You still need your own copy of the Xbox Series build 1.0.2.1 game files.
+This repository contains source code and build tools. The **Releases** page has a complete, ready-to-run package for each CPU type (Zen 5, Zen 4 and AVX2), with every runtime file needed to play **and the full source code inside the same ZIP**. You still need your own copy of the Xbox Series build 1.0.2.1 game files.
 
 ## What is added in this build
 
@@ -19,7 +19,7 @@ Pipeline/shader caches, logs and saves stay outside the game folder.
 
 ## Which download should I pick?
 
-Each release is a **complete package** — download the ZIP that matches your CPU, extract it to a folder, run `MAKE.cmd` once to point it at your game folder, then run `START.cmd`. No separate DLL download or renaming is needed.
+Each release is a **complete package** — download the ZIP that matches your CPU, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
 
 | Release package | CPU | Notes |
 | --- | --- | --- |
@@ -31,13 +31,15 @@ Each release is a **complete package** — download the ZIP that matches your CP
 
 The Zen 5 / Zen 4 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical.
 
-Each ZIP contains everything needed to run: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `README.md` and `LICENSE`.
+Each ZIP contains everything needed to run **plus the full source tree**: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `SETUP.cmd`, `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `README.md`, `LICENSE`, `Cargo.toml`, `Cargo.lock`, `apps/`, `crates/`, `docs/`, `third-party/`, `tools/` and build config files.
 
 ## Setup
 
 1. Download and extract the ZIP for your CPU.
-2. Run `MAKE.cmd` and enter the folder containing your own `game_scarlett_master.exe` (the Xbox Series build 1.0.2.1 game dump). This writes `game-dir.txt` and rebuilds `bin\hustler.exe` from your game copy if needed.
-3. Run `START.cmd`. On first start Hustler prepares shader pipelines; you can also run `COMPILE-ALL.cmd` first to precompile them into the cache.
+2. Run `SETUP.cmd` and enter the folder containing your own `game_scarlett_master.exe` (the Xbox Series build 1.0.2.1 game dump). Setup writes `game-dir.txt`, builds `bin\hustler.exe` from your game copy, then starts the game.
+3. On first start Hustler prepares shader pipelines (the console window says so) — this can take several minutes. For a faster start you can run `COMPILE-ALL.cmd` once first to precompile all known pipelines into your user cache.
+
+If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
 ### F10 settings
 
@@ -79,6 +81,7 @@ cargo build --release --locked -p hustler-game
 | `crates/larp-*` | Lower-level libraries used by Hustler |
 | `docs/` | Technical notes (`PC_RENDER.md`, `PC_SYSTEM.md`) |
 | `bin/` | `hustler_builder.exe` and the default AVX2 `hustler_game.dll` (full runtime files are in the release ZIPs) |
+| `SETUP.cmd` | One-step setup: asks for your game folder, builds `bin\hustler.exe`, starts the game |
 | `MAKE.cmd` | Builds `bin\hustler.exe` from your own game copy |
 | `START.cmd` | Starts the game |
 | `COMPILE-ALL.cmd` | Precompiles all known shader pipelines |
