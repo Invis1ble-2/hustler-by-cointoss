@@ -95,6 +95,13 @@ struct Look {
 const USUAL: Look = Look { micros: 30, at_once: ALL };
 const ALL: u32 = 64;
 
+/// Default look-on budget: on `<= 12` logical CPUs (e.g. 6C/12T), all 13 engine job workers
+/// spinning for 30 us contend with the recording threads on shared physical cores; disable
+/// spinning by default while keeping `30 us` on higher-core CPUs (matching `order.rs`).
+fn default_look(logical_cpus: usize) -> Look {
+    if logical_cpus > 12 { USUAL } else { Look { micros: 0, at_once: ALL } }
+}
+
 /// So many of them can take turns, and each has so long.
 const MOST: usize = 4;
 const TURN: Duration = Duration::from_secs(10);
@@ -404,7 +411,8 @@ pub(super) unsafe fn install(base: usize) -> Result<(), String> {
         if let Some(asked) = &asked {
             tracing::warn!("the engine: LARP_PC_JOB_LOOK={asked} says nothing: microseconds[xworkers], up to {MOST} of them");
         }
-        vec![USUAL]
+        let logical = std::thread::available_parallelism().map_or(16, |n| n.get());
+        vec![default_look(logical)]
     });
     tracing::info!("the engine: its workers look on before they sleep: {looks:?}");
     let _ = STATE.set(State::new(base, looks));
@@ -436,6 +444,15 @@ mod tests {
         for not in ["", "x4", "30x", "a", "30,", "1001", "1,2,3,4,5"] {
             assert_eq!(looks(not), None, "{not}");
         }
+    }
+
+    #[test]
+    fn default_look_scales_with_logical_cpus() {
+        assert_eq!(default_look(6), Look { micros: 0, at_once: ALL });
+        assert_eq!(default_look(8), Look { micros: 0, at_once: ALL });
+        assert_eq!(default_look(12), Look { micros: 0, at_once: ALL });
+        assert_eq!(default_look(16), USUAL);
+        assert_eq!(default_look(24), USUAL);
     }
 
     /// Two pools as the engine has them, each the other's second.
