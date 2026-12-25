@@ -1293,6 +1293,104 @@ fn the_titles_processor_finds_what_the_card_wrote() {
     unsafe { VirtualFree(own as *mut _, 0, MEM_RELEASE) }.expect("freed");
 }
 
+#[test]
+fn transient_buffer_views_reuse_slots_and_invalidate_on_move_or_frame() {
+    let Some(mut d) = Desk::new("transient_cache", &[], &[]) else { return };
+    use windows::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+    // SAFETY: a page of our own memory to show in place and later move to card memory.
+    let own = unsafe { VirtualAlloc(None, 1 << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+    assert_ne!(own, 0);
+    let shown_addr = own.next_multiple_of(1 << 16);
+    d.r.space.show(shown_addr, 4096, Wants::Perhaps).expect("shown");
+
+    let mut desc = [0u32; 16];
+    (desc[0], desc[1], desc[2], desc[6], desc[10], desc[11]) = (
+        2, // R32G32B32A32_FLOAT
+        1, // BUFFER
+        D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        16,
+        shown_addr as u32,
+        (shown_addr >> 32) as u32,
+    );
+    let mut res = [0u32; 14];
+    res[0] = 1; // BUFFER
+    let shapes = records::Shapes::new(0);
+    let w_nowhere = records::placed(&shapes, false, &res, &desc, records::NOWHERE).expect("placed buffer");
+    let w_origin = records::placed(&shapes, false, &res, &desc, 42).expect("placed buffer with origin");
+    assert_ne!(w_nowhere, w_origin, "origin bits differ");
+    let r1 = d.m.of(w_nowhere) as u64;
+    let r2 = d.m.of(w_origin) as u64;
+
+    // SAFETY: Desk owns the context and records.
+    unsafe {
+        assert!(d.rec.begin());
+        d.rec.tables[0][0] = Table {
+            run: NONE,
+            cells: vec![
+                Cell { record: r1, slot: NONE, short: 0, va: 0, known: true },
+                Cell { record: r1, slot: NONE, short: 0, va: 0, known: true },
+                Cell { record: r2, slot: NONE, short: 0, va: 0, known: true },
+                Cell { record: r1, slot: NONE, short: 0, va: 0, known: true },
+                Cell { record: r1, slot: NONE, short: 0, va: 0, known: true },
+            ],
+            ..Default::default()
+        };
+        let s1 = d.rec.slot_of(0, 0, 0);
+        let ring_after_first = d.rec.ring.1;
+        let s2 = d.rec.slot_of(0, 0, 1);
+        let s3 = d.rec.slot_of(0, 0, 2);
+        assert_eq!(s1, s2, "identical transient buffer view reuses its ring slot");
+        assert_eq!(s1, s3, "origin bits are stripped when deduplicating transient buffer views");
+        assert_eq!(d.rec.ring.1, ring_after_first, "cache hits consume no ring slots");
+        let va_before = d.r.views.va(s1);
+        assert_ne!(va_before, 0);
+
+        // Moving shown title memory to card memory invalidates cached transient buffer slots immediately (even mid-list).
+        assert_eq!(d.r.space.hold(shown_addr, 4096), Ok(true));
+        let s4 = d.rec.slot_of(0, 0, 3);
+        assert_ne!(s4, s1, "moving backing memory allocates a fresh ring slot");
+        assert_ne!(d.r.views.va(s4), va_before, "fresh slot points to the new card window");
+
+        // Advancing to a new frame clears the per-frame transient cache.
+        d.rec.end();
+        d.r.ends.frame(Instant::now(), |_| true);
+        assert!(d.rec.begin());
+        d.rec.tables[0][0] = Table {
+            run: NONE,
+            cells: vec![Cell { record: r1, slot: NONE, short: 0, va: 0, known: true }],
+            ..Default::default()
+        };
+        let s5 = d.rec.slot_of(0, 0, 0);
+        assert_ne!(s5, s4, "new frame does not reuse slots from the previous frame");
+
+        // Non-buffer (unborn texture) transient views are not cached, so once created they resolve to a real view.
+        let (_, tex_obj, shape) = d.texture(28, TARGET, 1, false, 0x8_1000_0000);
+        let tex_words = records::of_object(false, Name::of(tex_obj), None, records::NOWHERE).expect("tex record");
+        let rt = d.m.of(tex_words) as u64;
+        d.rec.tables[0][0] = Table {
+            run: NONE,
+            cells: vec![
+                Cell { record: rt, slot: NONE, short: 0, va: 0, known: true },
+                Cell { record: rt, slot: NONE, short: 0, va: 0, known: true },
+            ],
+            ..Default::default()
+        };
+        let cached_before = d.rec.transients.len();
+        let st1 = d.rec.slot_of(0, 0, 0);
+        assert_eq!(d.rec.transients.len(), cached_before, "unborn texture view is not cached");
+        assert!(d.r.textures.of(tex_obj, &shape).is_some());
+        let st2 = d.rec.slot_of(0, 0, 1);
+        assert_ne!(st2, st1, "non-buffer transient view resolves anew after texture is born");
+
+        d.rec.end();
+        d.r.space.let_go(shown_addr, 4096);
+    }
+    d.quiet();
+    drop(d);
+    // SAFETY: our own allocation.
+    unsafe { VirtualFree(own as *mut _, 0, MEM_RELEASE) }.expect("freed");
+}
+
 #[path = "device_tests.rs"]
 mod device;
 

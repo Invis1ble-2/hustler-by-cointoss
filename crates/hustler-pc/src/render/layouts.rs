@@ -235,26 +235,30 @@ fn put(list: &ID3D12GraphicsCommandList7, memory: bool, textures: &[D3D12_TEXTUR
         AccessBefore: D3D12_BARRIER_ACCESS_COMMON,
         AccessAfter: D3D12_BARRIER_ACCESS_COMMON,
     };
-    let mut groups = Vec::with_capacity(2);
+    let mut groups = [std::mem::MaybeUninit::<D3D12_BARRIER_GROUP>::uninit(); 2];
+    let mut n = 0usize;
     if memory {
-        groups.push(D3D12_BARRIER_GROUP {
+        groups[n].write(D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_GLOBAL,
             NumBarriers: 1,
             Anonymous: D3D12_BARRIER_GROUP_0 { pGlobalBarriers: &all },
         });
+        n += 1;
     }
     if !textures.is_empty() {
-        groups.push(D3D12_BARRIER_GROUP {
+        groups[n].write(D3D12_BARRIER_GROUP {
             Type: D3D12_BARRIER_TYPE_TEXTURE,
             NumBarriers: textures.len() as u32,
             Anonymous: D3D12_BARRIER_GROUP_0 { pTextureBarriers: textures.as_ptr() },
         });
+        n += 1;
     }
-    if !groups.is_empty() {
-        // SAFETY: the arrays live for the call, the textures in the tracker's states.
-        unsafe { list.Barrier(&groups) };
+    if n != 0 {
+        // SAFETY: `groups[..n]` was initialized above; the arrays live for the call, the textures in the tracker's states.
+        let slice = unsafe { std::slice::from_raw_parts(groups.as_ptr().cast::<D3D12_BARRIER_GROUP>(), n) };
+        unsafe { list.Barrier(slice) };
     }
-    !groups.is_empty()
+    n != 0
 }
 
 /// Copies the parts of a texture whose twins take over, or give back.
@@ -321,6 +325,9 @@ pub(crate) struct Tracker {
     /// The bound targets are in their layouts.
     settled: bool,
     pending: Pending,
+    /// Reusable scratch buffers for [`Self::emit`] so barrier batches avoid per-call heap churn.
+    scratch_before: Vec<D3D12_TEXTURE_BARRIER>,
+    scratch_after: Vec<D3D12_TEXTURE_BARRIER>,
     /// What was written before must be seen by what comes.
     memory: bool,
     pub(crate) counts: Counts,
@@ -510,44 +517,56 @@ impl Tracker {
         if self.pending.changes.is_empty() && !self.memory {
             return;
         }
-        let changes = std::mem::take(&mut self.pending.changes);
-        let mut starts = std::mem::take(&mut self.pending.before);
-        starts.push(self.pending.batch);
-        for (n, &from) in starts.iter().enumerate() {
-            let of = &changes[from..starts.get(n + 1).copied().unwrap_or(changes.len())];
+        let changes_len = self.pending.changes.len();
+        let prior = self.pending.before.len();
+        let batches = prior + 1;
+        for n in 0..batches {
+            let from = if n < prior { self.pending.before[n] } else { self.pending.batch };
+            let to = if n + 1 < prior {
+                self.pending.before[n + 1]
+            } else if n + 1 == prior {
+                self.pending.batch
+            } else {
+                changes_len
+            };
+            let of = &self.pending.changes[from..to];
             // What hands texels to twins or back has the copy between two barriers: both sides at home, then where they go.
-            let (mut before, mut after) = (Vec::with_capacity(of.len()), Vec::new());
+            self.scratch_before.clear();
+            self.scratch_after.clear();
+            let mut hands = 0u64;
             for c in of {
                 if !c.hands_over() {
-                    before.push(barrier(c.resource, c.from, c.to, c.range));
+                    self.scratch_before.push(barrier(c.resource, c.from, c.to, c.range));
                     continue;
                 }
+                hands += 1;
                 match (c.from, c.to) {
                     (Layout::Written, to) => {
-                        before.extend(c.of_twins(Layout::Written, Layout::Home));
+                        self.scratch_before.extend(c.of_twins(Layout::Written, Layout::Home));
                         if to != Layout::Home {
-                            after.push(barrier(c.resource, Layout::Home, to, c.range));
+                            self.scratch_after.push(barrier(c.resource, Layout::Home, to, c.range));
                         }
                     }
                     (from, _) => {
                         if from != Layout::Home {
-                            before.push(barrier(c.resource, from, Layout::Home, c.range));
+                            self.scratch_before.push(barrier(c.resource, from, Layout::Home, c.range));
                         }
-                        after.extend(c.of_twins(Layout::Home, Layout::Written));
+                        self.scratch_after.extend(c.of_twins(Layout::Home, Layout::Written));
                     }
                 }
             }
-            let hands = of.iter().filter(|c| c.hands_over()).count() as u64;
-            self.counts.emitted += u64::from(put(list, self.memory && n == 0 || hands != 0, &before));
+            self.counts.emitted += u64::from(put(list, self.memory && n == 0 || hands != 0, &self.scratch_before));
             if hands != 0 {
                 of.iter().filter(|c| c.hands_over()).for_each(|c| hand_over(list, c));
                 self.counts.handed += hands;
-                self.counts.emitted += u64::from(put(list, true, &after));
+                self.counts.emitted += u64::from(put(list, true, &self.scratch_after));
             }
         }
-        self.counts.textures += changes.len() as u64;
-        self.memory = false;
+        self.counts.textures += changes_len as u64;
+        self.pending.changes.clear();
+        self.pending.before.clear();
         self.pending.batch = 0;
+        self.memory = false;
     }
 }
 

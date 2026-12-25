@@ -36,7 +36,7 @@ use super::pipelines::{Made, Rectangles};
 use super::plan::{Plan, Run, Source, StagePlan, WordsAt};
 use super::programs::{Program, Programs};
 use super::rays::Rays;
-use super::records::Says;
+use super::records::{self, Says, Words};
 use super::resources::{self, Name, What};
 use super::slow;
 use super::space::{Space, Wants};
@@ -585,6 +585,10 @@ pub(crate) struct Recorder {
     runs: Map<(usize, [u64; 4]), (u32, u32)>,
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
     copies: Map<Box<[u32]>, u32>,
+    /// Transient backed buffer views created in this frame on this recorder, keyed by canonical record words (origin stripped).
+    transients: Map<[u64; 4], u32>,
+    /// Transient CBV ring slots created in this frame on this recorder, keyed by `(va, aligned_size)`.
+    cbv_slots: Map<(u64, u32), u32>,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
     /// The frame in which the piece and the block of the ring were taken.
@@ -652,6 +656,8 @@ impl Recorder {
             program: None,
             runs: Map::default(),
             copies: Map::default(),
+            transients: Map::default(),
+            cbv_slots: Map::default(),
             went: 0,
             frame: 0,
             beside: Map::default(),
@@ -781,9 +787,13 @@ impl Recorder {
         if self.frame != frame {
             (self.frame, self.piece.1, self.ring.1) = (frame, PIECE, BLOCK);
             self.copies.clear();
+            self.transients.clear();
+            self.cbv_slots.clear();
         }
         if std::mem::replace(&mut self.went, r.views.went()) != self.went {
             self.copies.clear();
+            self.transients.clear();
+            self.cbv_slots.clear();
         }
         self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
         self.tracker.enter();
@@ -1705,6 +1715,33 @@ impl Recorder {
         }
     }
 
+    /// Canonicalizes a 32-byte view record for transient deduplication by masking out its persistent origin bits (`w[1] >> 12`).
+    #[inline]
+    fn transient_key(w: &Words) -> [u64; 4] {
+        [
+            u64::from(w[0]) | u64::from(w[1] & 0xfff) << 32,
+            u64::from(w[2]) | u64::from(w[3]) << 32,
+            u64::from(w[4]) | u64::from(w[5]) << 32,
+            u64::from(w[6]) | u64::from(w[7]) << 32,
+        ]
+    }
+
+    /// Ring slot holding a CBV for `(va, size)`, reused within the frame while [`Views::went`] is unchanged.
+    fn copied_cbv(&mut self, va: u64, size: u32, went: u64) -> u32 {
+        let aligned = size.min(65536).next_multiple_of(256);
+        if va != 0
+            && let Some(&cached) = self.cbv_slots.get(&(va, aligned))
+        {
+            return cached;
+        }
+        let slot = self.ring_slots(1);
+        self.r.views.copied(slot, va, aligned);
+        if va != 0 && self.r.views.went() == went {
+            self.cbv_slots.insert((va, aligned), slot);
+        }
+        slot
+    }
+
     /// The slot with the view of an entry, made now if it is a draw's own.
     unsafe fn slot_of(&mut self, n: usize, i: usize, entry: u32) -> u32 {
         // SAFETY: the caller's.
@@ -1712,19 +1749,35 @@ impl Recorder {
         if c.slot != NONE {
             return c.slot;
         }
-        let slot = self.ring_slots(1);
-        // SAFETY: the engine's record of this draw.
-        unsafe {
-            match if c.record != 0 && c.va != 0 { Views::constants_at(c.record) } else { None } {
-                Some((_, size)) => {
-                    let va = if c.va % 256 == 0 { c.va } else { self.beside(n, i, entry).map_or(0, |(va, _)| va) };
-                    self.r.views.copied(slot, va, size);
-                }
-                None => {
-                    self.r.views.transient(slot, c.record);
-                }
-            }
+        let went = self.r.views.went();
+        if self.went != went {
+            self.went = went;
+            self.copies.clear();
+            self.transients.clear();
+            self.cbv_slots.clear();
         }
+        // SAFETY: the engine's record of this draw.
+        let w = if c.record != 0 { unsafe { get::<Words>(c.record as usize) } } else { [0; 8] };
+        let slot = if c.record != 0
+            && c.va != 0
+            && let Some((_, size)) = records::constants_of(&w)
+        {
+            // SAFETY: the caller's.
+            let va = if c.va % 256 == 0 { c.va } else { unsafe { self.beside(n, i, entry) }.map_or(0, |(va, _)| va) };
+            self.copied_cbv(va, size, went)
+        } else {
+            let key = Self::transient_key(&w);
+            if let Some(&cached) = self.transients.get(&key) {
+                cached
+            } else {
+                let slot = self.ring_slots(1);
+                let (_, cacheable) = self.r.views.transient_words(slot, &w);
+                if cacheable && self.r.views.went() == went {
+                    self.transients.insert(key, slot);
+                }
+                slot
+            }
+        };
         if let Some(cell) = self.tables[n][i].cells.get_mut(entry as usize) {
             cell.slot = slot;
             if cell.va == 0 {

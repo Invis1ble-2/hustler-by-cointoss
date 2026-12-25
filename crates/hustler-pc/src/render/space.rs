@@ -539,6 +539,12 @@ impl Space {
         address < SPAN && self.shown_at(address / GRANULE) & (LOOSE | NAMED) != 0
     }
 
+    /// Increments whenever a granule transitions from title memory shown in place to card memory.
+    #[inline]
+    pub(crate) fn moved_count(&self) -> u64 {
+        self.counts.instead.load(Acquire)
+    }
+
     /// The window an address lies in, if there is one yet.
     #[inline]
     fn window_at(&self, address: u64) -> Option<&Window> {
@@ -614,6 +620,32 @@ impl Space {
             self.window(address / STEP).ok()?;
         }
         self.place(address)
+    }
+
+    /// The buffer, offset, remaining bytes in that buffer, and card address of `address`, creating its window if needed.
+    #[inline]
+    pub(crate) fn place_room_va(&self, address: u64) -> Option<(&ID3D12Resource, u64, u64, u64)> {
+        if address >= SPAN {
+            return None;
+        }
+        if let Some(s) = self.shown(address) {
+            let at = address - s.from;
+            return Some((&s.resource, at, s.to - address, s.va + at));
+        }
+        let w = match self.window_at(address) {
+            Some(w) => w,
+            None => {
+                let _one = self.lock();
+                self.window(address / STEP).ok()?;
+                if let Some(s) = self.shown(address) {
+                    let at = address - s.from;
+                    return Some((&s.resource, at, s.to - address, s.va + at));
+                }
+                self.window_at(address)?
+            }
+        };
+        let at = address % STEP;
+        Some((&w.resource, at, 2 * STEP - at, w.va + at))
     }
 
     /// The title address of one the processor used: the engine writes its arena where the card's memory is mapped, and hands such a
@@ -1241,14 +1273,17 @@ impl Space {
         for g in fresh {
             let (heap, tile) = b.places[&g];
             let cpu = b.heaps[heap as usize].there().cpu + tile as usize * GRANULE as usize;
-            if instead && self.shown_at(g) != 0 {
+            let was_shown = instead && self.shown_at(g) != 0;
+            if was_shown {
                 // (What else lies there and was never announced is there still. If some of it cannot be read, nobody ever wrote it.)
                 // SAFETY: memory of ours that nobody else has yet.
                 files::copied(g * GRANULE, unsafe { std::slice::from_raw_parts_mut(cpu as *mut u8, GRANULE as usize) });
-                self.counts.instead.fetch_add(1, Relaxed);
             }
             self.set_granule(g, cpu);
             self.part_of(g / PER).shown_at[(g % PER) as usize].store(0, Release);
+            if was_shown {
+                self.counts.instead.fetch_add(1, Release);
+            }
         }
         for g in over_seam {
             self.set_also_before(g, true);

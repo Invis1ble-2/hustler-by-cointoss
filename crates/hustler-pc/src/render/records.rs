@@ -272,6 +272,20 @@ pub(crate) fn structure_of(w: &Words) -> Option<u64> {
     shows.then(|| u64::from(w[5]) | u64::from(w[6]) << 32)
 }
 
+/// Fast pre-filter for [`super::views::Views::raw_bytes`]: true only if `w` could decode to a raw or untyped shader buffer view.
+#[inline]
+pub(crate) fn may_be_raw_shader(w: &Words) -> bool {
+    if w[0] != TAG {
+        return false;
+    }
+    let raw_or_untyped_buf = (w[1] >> 4 & 15 == BUFFER) && (w[1] & RAW != 0 || w[4] & 0xff == 0);
+    match w[1] & 7 {
+        SHADER => w[1] & DESCRIBED == 0 || raw_or_untyped_buf,
+        PLACED_SHADER => raw_or_untyped_buf,
+        _ => false,
+    }
+}
+
 fn named(at: u64, w: &Words) -> Name {
     Name { object: at as usize, turn: (w[3] >> 16) as u16 }
 }
@@ -399,7 +413,27 @@ mod tests {
         // A view of a texture in memory that was described as a buffer.
         assert_eq!(placed(&shapes, false, &[1; 14], &[28, 4, ORDER, 0, 0, 1, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0, 0], 0), None);
         let old = [u32::from_le_bytes(*b"vVIE"), 1, 1, 0, 0, 0, 0, 0];
-        assert_eq!((read(&shapes, &old), origin(&old), constants_of(&old), read(&shapes, &[0; 8])), (None, None, None, None));
+        assert_eq!(
+            (read(&shapes, &old), origin(&old), constants_of(&old), read(&shapes, &[0; 8])),
+            (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn may_be_raw_shader_matches_raw_and_untyped_shader_buffers_only() {
+        let shapes = Shapes::new(SHAPES);
+        let obj = Name { object: 0x1000, turn: 1 };
+        // Undescribed shader object (may be a whole raw buffer), raw buffer SRV, structured/untyped buffer SRV.
+        assert!(may_be_raw_shader(&of_object(false, obj, None, NOWHERE).unwrap()));
+        assert!(may_be_raw_shader(&of_object(false, obj, Some(&[39, BUFFER, ORDER, 0, 0, 0, 16, 0, 1, 0]), NOWHERE).unwrap()));
+        assert!(may_be_raw_shader(&of_object(false, obj, Some(&[0, BUFFER, ORDER, 0, 0, 0, 16, 16, 0, 0]), NOWHERE).unwrap()));
+        assert!(may_be_raw_shader(&placed(&shapes, false, &[BUFFER; 14], &[39, BUFFER, ORDER, 0, 0, 0, 16, 0, 1, 0, 0x1000, 0, 0, 0, 0, 0], NOWHERE).unwrap()));
+        // Typed buffer SRV, texture SRV, UAVs, constants, and foreign records are filtered out.
+        assert!(!may_be_raw_shader(&of_object(false, obj, Some(&[28, BUFFER, ORDER, 0, 0, 0, 16, 0, 0, 0]), NOWHERE).unwrap()));
+        assert!(!may_be_raw_shader(&of_object(false, obj, Some(&[28, 4, ORDER, 0, 0, 1, 0, 0, 0, 0]), NOWHERE).unwrap()));
+        assert!(!may_be_raw_shader(&of_object(true, obj, Some(&[39, BUFFER, 0, 0, 16, 0, 0, 0, 1, 0]), NOWHERE).unwrap()));
+        assert!(!may_be_raw_shader(&constants(0x1000, 256, NOWHERE)));
+        assert!(!may_be_raw_shader(&[0; 8]));
     }
 
     /// Descriptions get one number each, however many threads ask, and none past the room there is.
